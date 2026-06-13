@@ -883,6 +883,35 @@ export class TopicModel {
   };
 
   /**
+   * Move multiple topics (and all their messages) to another agent.
+   *
+   * Reassigns ownership purely through the `agentId` foreign key (the new data
+   * model). Both `topics.agentId` and `messages.agentId` MUST be updated
+   * together: topic lists query by `topics.agentId` and message queries filter
+   * by `messages.agentId`, so updating only the topic would leave the moved
+   * conversation showing up empty under the target agent.
+   *
+   * `sessionId` is cleared on both tables so the rows fully detach from the
+   * source agent's legacy session and can't leak back through the
+   * sessionId-based legacy query fallback.
+   */
+  batchMoveToAgent = async (topicIds: string[], targetAgentId: string) => {
+    if (topicIds.length === 0) return;
+
+    return this.db.transaction(async (tx) => {
+      await tx
+        .update(topics)
+        .set({ agentId: targetAgentId, sessionId: null, updatedAt: new Date() })
+        .where(and(inArray(topics.id, topicIds), this.ownership()));
+
+      await tx
+        .update(messages)
+        .set({ agentId: targetAgentId, sessionId: null })
+        .where(and(inArray(messages.topicId, topicIds), this.messageOwnership()));
+    });
+  };
+
+  /**
    * Recompute this topic's denormalized usage/cost rollup from its assistant
    * messages. The canonical aggregation lives in `recomputeTopicUsage`; the
    * live path (MessageModel) calls it inline within its own transaction, while
